@@ -1,44 +1,15 @@
-"""Starter: greedy one-to-one matching on amount, no LLM."""
+"""Entry point: match bank lines to the invoices they settle."""
 
-import csv
-import os
-from datetime import date, timedelta
-
-
-def read(data_dir, name):
-    with open(os.path.join(data_dir, name)) as f:
-        return list(csv.DictReader(f))
+from recon.data import load
+from recon.engine import run_rules
+from recon.review import suggest_reviews
 
 
 def solve(data_dir, prices, llm):
-    invoices = read(data_dir, "invoices.csv")
-    bank = read(data_dir, "bank.csv")
-    fx = {(r["currency"], r["date"]): float(r["inr_per_unit"]) for r in read(data_dir, "fx_rates.csv")}
+    matches, _held, state = run_rules(load(data_dir))
+    return {"matches": _groups(matches),
+            "needs_review": _groups(suggest_reviews(state, prices))}
 
-    open_inv = sorted(invoices, key=lambda i: i["due_date"])
-    used = set()
-    matches = []
-    for b in bank:
-        amt = float(b["amount_inr"])
-        if amt <= 0:
-            continue
-        d = date.fromisoformat(b["date"])
-        best = None
-        for inv in open_inv:
-            if inv["invoice_id"] in used:
-                continue
-            due = date.fromisoformat(inv["due_date"])
-            if not (due - timedelta(days=3) <= d <= due + timedelta(days=15)):
-                continue
-            expected = float(inv["amount"])
-            if inv["currency"] != "INR":
-                expected *= fx[(inv["currency"], d.isoformat())]
-            if abs(expected - amt) <= max(50, 0.025 * expected):
-                if inv["invoice_no"].split("/")[-1] in b["description"]:
-                    best = inv
-                    break
-                best = best or inv
-        if best:
-            used.add(best["invoice_id"])
-            matches.append({"bank_ids": [b["txn_id"]], "invoice_ids": [best["invoice_id"]]})
-    return {"matches": matches, "needs_review": []}
+
+def _groups(found):
+    return [{"bank_ids": list(g.bank_ids), "invoice_ids": list(g.invoice_ids)} for g in found]

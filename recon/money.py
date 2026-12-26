@@ -1,0 +1,80 @@
+"""Does a bank amount pay a set of invoices, allowing only known deductions?"""
+
+import re
+from dataclasses import dataclass
+from datetime import timedelta
+
+from .settings import BANK_FEE_INR, FX_RATE_OFFSETS, FX_SPREAD, GATEWAY_FEE, GATEWAYS
+
+_UNITS = {"lakh": 1e5, "lac": 1e5, "crore": 1e7}
+_AMOUNT = re.compile(
+    r"(?:\bINR|\bRs\.?|₹)\s*(\d[\d,]*(?:\.\d+)?)\s*(lakh|lac|crore)?s?\b", re.I)
+
+
+@dataclass(frozen=True)
+class Amount:
+    value: float
+    slack: float  # half the last digit shown, when written in lakh or crore
+
+    @property
+    def exact(self):
+        return self.slack == 0
+
+    def equals(self, other, tolerance=0):
+        return round(abs(self.value - other), 2) <= self.slack + tolerance
+
+
+def amounts_in(text):
+    """Rupee amounts written in free text: Rs.1,80,459.76, or 0.52 lakh."""
+    found = []
+    for number, unit in _AMOUNT.findall(text):
+        number = number.replace(",", "")
+        scale = _UNITS[unit.lower()] if unit else 1
+        decimals = len(number.partition(".")[2])
+        slack = 0.5 * 10 ** -decimals * scale if unit else 0
+        found.append(Amount(float(number) * scale, slack))
+    return tuple(dict.fromkeys(found))
+
+
+def explain_amount(line, invoices, fx):
+    """Return why line.amount pays exactly these invoices, or None if it does not."""
+    currencies = {i.currency for i in invoices}
+    if len(currencies) != 1:
+        return None
+    currency, total = currencies.pop(), sum(i.amount for i in invoices)
+    if currency != "INR":
+        return _explain_fx(line, currency, total, fx)
+    short = round(total - line.amount, 2)
+    if short == 0:
+        return "exact amount"
+    if GATEWAYS.search(line.description):
+        return f"gateway fee {short:.2f}" if 0 < short <= GATEWAY_FEE * total else None
+    return f"bank fee {short:.2f}" if 0 < short <= BANK_FEE_INR else None
+
+
+def _explain_fx(line, currency, total, fx):
+    for offset in FX_RATE_OFFSETS:
+        rate = fx.get((currency, line.date + timedelta(days=offset)))
+        if rate is None:
+            continue
+        gross = total * rate
+        short = round(gross - line.amount, 2)
+        if 0 <= short <= FX_SPREAD * gross + BANK_FEE_INR:
+            return f"{currency} at {rate}, short {short:.2f}"
+    return None
+
+
+def explain_deduction(line, invoices, stated):
+    """A larger shortfall is fine if an email states what was paid and what was deducted.
+
+    `stated` must hold the exact amount received, plus the invoice total or the deduction.
+    """
+    if any(i.currency != "INR" for i in invoices):
+        return None
+    exact = [a for a in stated if a.exact]
+    total = sum(i.amount for i in invoices)
+    short = round(total - line.amount, 2)
+    if (short > 0 and any(a.equals(line.amount) for a in exact)
+            and any(a.equals(total) or a.equals(short) for a in exact)):
+        return f"deduction of {short:.2f} stated in the email"
+    return None
