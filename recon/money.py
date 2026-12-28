@@ -9,6 +9,8 @@ from .settings import BANK_FEE_INR, FX_RATE_OFFSETS, FX_SPREAD, GATEWAY_FEE, GAT
 _UNITS = {"lakh": 1e5, "lac": 1e5, "crore": 1e7}
 _AMOUNT = re.compile(
     r"(?:\bINR|\bRs\.?|₹)\s*(\d[\d,]*(?:\.\d+)?)\s*(lakh|lac|crore)?s?\b", re.I)
+_AMOUNT_THEN_CURRENCY = re.compile(
+    r"(?<![\d,.])(\d[\d,]*(?:\.\d+)?)\s*(lakh|lac|crore)?s?\s*(?:rupees|INR)\b", re.I)
 
 
 @dataclass(frozen=True)
@@ -25,9 +27,9 @@ class Amount:
 
 
 def amounts_in(text):
-    """Rupee amounts written in free text: Rs.1,80,459.76, or 0.52 lakh."""
+    """Rupee amounts written in free text: Rs.1,80,459.76, 6,973.77 rupees, or ₹0.52 lakh."""
     found = []
-    for number, unit in _AMOUNT.findall(text):
+    for number, unit in _AMOUNT.findall(text) + _AMOUNT_THEN_CURRENCY.findall(text):
         number = number.replace(",", "")
         scale = _UNITS[unit.lower()] if unit else 1
         decimals = len(number.partition(".")[2])

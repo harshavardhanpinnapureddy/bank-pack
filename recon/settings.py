@@ -25,6 +25,10 @@ CHANNEL_WORDS = frozenset(
     "NEFT RTGS IMPS UPI ACH NACH ECS INWARD BY CLG CLEARING CHQ CHEQUE CR CREDIT TRF "
     "TRANSFER PMT PAYMENT REF UTR".split())
 
+# A debit that takes back an earlier credit.
+REVERSAL_WORDS = re.compile(
+    r"\b(?:return\w*|rtn|revers\w*|rev|dishono\w*|bounced?|reject\w*|unpaid|recall\w*)\b", re.I)
+
 # --- Meaning of emails ------------------------------------------------------------------
 NOT_YET_PAID = re.compile(
     r"\bwill be (?:released|paid|processed|made|transferred|remitted|credited|sent)"
