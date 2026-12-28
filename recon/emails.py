@@ -59,7 +59,7 @@ def read_advices(emails, names, references):
 
 
 def _dates_in(text, sent):
-    """Dates such as 2026-08-23, 23/08/2026, 23 Aug, Friday or yesterday."""
+    """Dates such as 2026-08-23, 23/08/2026, 23.08.26, 23 Aug, Aug 23, Friday or yesterday."""
     found = []
 
     def add(year, month, day):
@@ -70,9 +70,11 @@ def _dates_in(text, sent):
 
     for y, m, d in re.findall(r"\b(\d{4})-(\d\d)-(\d\d)\b", text):
         add(y, m, d)
-    for d, m, y in re.findall(r"\b(\d\d?)/(\d\d?)/(\d{4})\b", text):
-        add(y, m, d)
-    for d, m in re.findall(rf"\b(\d\d?) ({_MONTH})[a-z]*\b", text, re.I):
+    for d, _, m, y in re.findall(r"\b(\d\d?)([/.-])(\d\d?)\2(\d{4}|\d\d)\b", text):
+        add(int(y) + (sent.year // 100 * 100 if len(y) == 2 else 0), m, d)
+    day_first = re.findall(rf"\b(\d\d?) ({_MONTH})[a-z]*\b", text, re.I)
+    month_first = re.findall(rf"\b({_MONTH})[a-z]*\.? (\d\d?)\b", text, re.I)
+    for d, m in (*day_first, *((d, m) for m, d in month_first)):
         month = _MONTHS[m.lower()]
         add(sent.year - (month > sent.month), month, d)     # emails describe past payments
     for weekday, name in enumerate(_WEEKDAYS):

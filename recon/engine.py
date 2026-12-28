@@ -17,7 +17,7 @@ def reconcile(data):
 def run_rules(data):
     """Return (matches, held, state); the state holds what the rules left unsettled."""
     names, references = NameIndex(data.customers), ReferenceIndex(data.invoices)
-    bounced = find_bounced(data.bank, references)
+    bounced = find_bounced(data.bank, references, names)
     lines = [b for b in data.bank.values() if b.amount > 0 and b.id not in bounced]
     state = State(data, lines, names, references,
                   read_advices(data.emails, names, references))

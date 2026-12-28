@@ -8,7 +8,8 @@ from .names import squash
 from .settings import NUMBER_LABEL
 
 _NUMBERS = r"\d+(?![\d/-])(?:(?:[\s,&/]|\band\b)+\d+(?![\d/-]))*"
-_LABELLED = re.compile(rf"{NUMBER_LABEL}({_NUMBERS})", re.I)
+_SLASHED = r"\d+(?:/\d+)+(?![\d/-])"       # a list such as 0487/0499
+_LABELLED = re.compile(rf"{NUMBER_LABEL}({_NUMBERS}|{_SLASHED})", re.I)
 
 
 def digit_runs(text):
@@ -95,8 +96,18 @@ class ReferenceIndex:
         keys = dict.fromkeys(squash(t) for t in tokens)
         return [self._by_po[k] for k in keys if k in self._by_po]
 
-    def po_tail_invoices(self, description):
+    def whole_po_invoices(self, description):
+        """Invoices whose complete PO is shown, with or without its separators."""
+        parts = re.findall(r"[A-Z0-9]+", description.upper())
+        runs = {"".join(parts[i:j]) for i in range(len(parts))
+                for j in range(i + 1, len(parts) + 1)}
+        return [inv for po in sorted(runs & self._by_po.keys()) for inv in self._by_po[po]]
+
+    def po_invoices(self, description):
         """Invoices whose PO is shown whole, or cut to an ending that only one PO has."""
+        whole = self.whole_po_invoices(description)
+        if whole:
+            return whole
         found = {}
         for token in re.findall(r"[A-Z0-9]+", description.upper()):
             if not token[-1].isdigit():

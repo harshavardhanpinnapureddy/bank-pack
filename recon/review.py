@@ -1,19 +1,20 @@
-"""Best guesses for payments the rules could not prove, sent to a person when it pays.
+"""Best guesses for payments the rules could not prove.
 
-A guess never becomes a match. It is made only for a payment that shows some evidence (a
-quoted invoice, a known payer, or an exact amount), using the invoices the rules left open.
-Its chance of being right is one over the number of answers that fit equally well, and the
-price sheet then decides whether that chance is worth a review.
+A guess is made only for a payment that shows some evidence (a quoted invoice, a known
+payer, or an exact amount), using the invoices the rules left open. Its chance starts as one
+over the number of answers that fit equally well; decide.py then decides what to do with it.
 """
 
 from collections import Counter, defaultdict
-from dataclasses import dataclass
-from itertools import combinations
+from dataclasses import dataclass, replace
 
+from .confidence import AMOUNT
 from .money import explain_amount
-from .names import is_anonymous
-from .rules import _in_usual_window, _name_options, _options
-from .settings import MAX_BATCH
+from .rules import (Match, _options, exact_amount_options, has_unconfirmed_email, is_unnamed,
+                    name_options)
+
+
+ONLY_AMOUNT = "only the amount and date fit"
 
 
 @dataclass(frozen=True)
@@ -22,21 +23,14 @@ class Guess:
     invoice_ids: tuple
     chance: float
     reason: str
+    match: Match = None     # set if a rule proposed this as a match
+    clue: str = None        # the measured clue behind it, if any
+
+    def scaled(self, trust):
+        return replace(self, chance=self.chance * trust)
 
 
-def suggest_reviews(state, prices):
-    """Guesses with a positive expected value, using each line and invoice at most once."""
-    used, chosen = set(), []
-    for guess in sorted(_guesses(state), key=lambda g: -g.chance):    # ties: earliest payment
-        value = prices["review"] + guess.chance * prices["review_was_right_bonus"]
-        ids = {*guess.bank_ids, *guess.invoice_ids}
-        if value > 0 and not ids & used:
-            chosen.append(guess)
-            used |= ids
-    return chosen
-
-
-def _guesses(state):
+def guesses(state):
     options = defaultdict(set)      # bank ids -> possible sets of invoice ids
     reasons = {}
     for match in state.contested:
@@ -53,7 +47,9 @@ def _guesses(state):
     order = sorted(best, key=lambda ids: max(state.bank[b].date for b in ids))
     for bank_ids in order:
         answers = len(options[bank_ids]) * max(rivals[i] for i in best[bank_ids])
-        yield Guess(bank_ids, best[bank_ids], 1 / answers, reasons[bank_ids])
+        reason = reasons[bank_ids]
+        yield Guess(bank_ids, best[bank_ids], 1 / answers, reason,
+                    clue=AMOUNT if reason == ONLY_AMOUNT else None)
 
 
 def _days_from_due(bank_ids, invoice_ids, state):
@@ -69,9 +65,12 @@ def _possible_answers(line, state):
         if found:
             return found, "quotes the invoice, but something does not agree"
     if payers:
-        return _name_options(line, state), "payer name and amount fit"
-    if is_anonymous(line.description):
-        return _exact_amount_options(line, state), "only the amount and date fit"
+        return name_options(line, state, state.open), "payer name and amount fit"
+    if is_unnamed(line, state):
+        found = exact_amount_options(line, state, state.open)
+        if has_unconfirmed_email(line, state):
+            return found, "the amount fits, but an email about this payment could not be confirmed"
+        return found, ONLY_AMOUNT
     return {}, ""
 
 
@@ -84,15 +83,3 @@ def _quoted_options(line, payers, state):
     fits = {ids: v for ids, v in options.items() if explain_amount(line, v, state.fx)}
     return fits or (options if payers else {})
 
-
-def _exact_amount_options(line, state):
-    """Nothing but the amount links these, so fees and exchange rates get no allowance."""
-    pools = [[i for i in invoices if i.id in state.open and i.currency == "INR"
-              and _in_usual_window(line, i)] for invoices in state.by_customer.values()]
-    for sizes in ((1,), range(2, MAX_BATCH + 1)):
-        found = {tuple(sorted(i.id for i in invoices))
-                 for pool in pools for size in sizes for invoices in combinations(pool, size)
-                 if round(sum(i.amount for i in invoices) - line.amount, 2) == 0}
-        if found:
-            return found
-    return set()

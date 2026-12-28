@@ -1,14 +1,14 @@
 """Entry point: match bank lines to the invoices they settle."""
 
 from recon.data import load
+from recon.decide import decide
 from recon.engine import run_rules
-from recon.review import suggest_reviews
 
 
 def solve(data_dir, prices, llm):
     matches, _held, state = run_rules(load(data_dir))
-    return {"matches": _groups(matches),
-            "needs_review": _groups(suggest_reviews(state, prices))}
+    matches, reviews = decide(matches, state, prices)
+    return {"matches": _groups(matches), "needs_review": _groups(reviews)}
 
 
 def _groups(found):

@@ -51,7 +51,7 @@ class State:
         self.payers = {b.id: names.customers_in(b.description) for b in lines}
         self.quoted = {b.id: [references.lookup(q) for q in references.numbers_in(b.description)]
                        for b in lines}
-        self.quoted_po = {b.id: references.po_tail_invoices(b.description) for b in lines}
+        self.quoted_po = {b.id: references.po_invoices(b.description) for b in lines}
 
     def quotes_invoice(self, line):
         return bool(self.quoted[line.id] or self.quoted_po[line.id])
@@ -95,8 +95,11 @@ def _options(groups):
     return options
 
 
-def _decide(rule, line, options, state, evidence):
-    """Match only if exactly one option has the right amount and dates."""
+def _decide(rule, line, options, state, evidence, unmistakable=False):
+    """Match only if exactly one option has the right amount and dates.
+
+    An `unmistakable` reference is one where a slip would not produce another valid one.
+    """
     fits = {}
     for ids, invoices in options.items():
         why = explain_amount(line, invoices, state.fx)
@@ -107,7 +110,7 @@ def _decide(rule, line, options, state, evidence):
         reason = "several invoices fit" if fits else "amount or date does not fit the reference"
         return Held(line.id, rule, reason)
     (ids, (invoices, why)), = fits.items()
-    if not _amount_is_distinctive(line, invoices, state):
+    if not unmistakable and not _amount_is_distinctive(line, invoices, state):
         return Held(line.id, rule, "same amount is billed repeatedly and the date is unclear")
     return Match((line.id,), ids, rule, (*evidence, why))
 
@@ -135,7 +138,9 @@ def bank_reference_rule(state):
                 yield Held(line.id, rule, "PO belongs to another customer")
                 continue
             evidence = ("PO number", "payer name") if payers else ("PO number",)
-            yield _decide(rule, line, {(i.id,): (i,) for i in owned}, state, evidence)
+            # Invoice numbers run in sequence, so a slip lands on a neighbour; POs do not.
+            whole = bool(state.references.whole_po_invoices(line.description))
+            yield _decide(rule, line, {(i.id,): (i,) for i in owned}, state, evidence, whole)
 
 
 # --- Rule 2: an email says which invoices a bank line pays ------------------------------
@@ -154,7 +159,8 @@ def _lines_for(advice, state):
     for line in state.lines.values():
         if not advice.near(line.date):
             continue
-        payers = state.payers[line.id]
+        payers = (state.payers[line.id]
+                  or {i.customer_id for i in state.quoted_po[line.id]})     # a PO names its owner
         same_payer = payers & advice.payers if payers else is_anonymous(line.description)
         if same_payer and _utr_confirms(advice, line, state) is not False:
             yield line
@@ -174,6 +180,21 @@ def _explain_with_email(line, invoices, advice, state):
                          for a in advice.amounts))
         return why if stated else None
     return explain_deduction(line, invoices, advice.amounts)
+
+
+def _contradicted(invoice_ids, line, advice, state):
+    """Another email about this very payment names different invoices, as a correction does."""
+    for other in state.advices:
+        if other is advice or not other.payers & advice.payers:
+            continue
+        confirms = _utr_confirms(other, line, state)
+        same_payment = confirms or (
+            confirms is None and line.date in other.dates
+            and any(a.exact and a.equals(line.amount) for a in other.amounts))
+        named = {i.id for group in other.groups(state.references) for i in group}
+        if same_payment and (other.numbers or other.others) and named != set(invoice_ids):
+            return True
+    return False
 
 
 def email_rule(state):
@@ -210,6 +231,9 @@ def email_rule(state):
             continue
         if not (confirmed or named or advice.amounts or advice.dates):
             yield Held(line.id, rule, f"{advice.email_id} gives no amount, date or bank reference")
+            continue
+        if _contradicted(ids, line, advice, state):
+            yield Held(line.id, rule, "emails about this payment name different invoices")
             continue
         evidence = [f"{advice.email_id} names the invoice"]
         evidence += ["payer name"] if named else []
@@ -271,7 +295,7 @@ def split_rule(state):
                     ok = False
                 elif named:
                     ok = (0 <= short <= BANK_FEE_INR
-                          and not _name_options(other, state))
+                          and not name_options(other, state, state.open))
                 else:   # nothing names the payer: need an email and an exact remainder
                     ok = (short == 0 and is_anonymous(other.description)
                           and known[first_id].from_email)
@@ -289,12 +313,12 @@ def split_rule(state):
 
 # --- Rule 4: the payer's name, the amount and the date point to one answer --------------
 
-def _name_options(line, state):
+def name_options(line, state, open_invoices):
     """{invoice ids: reason} for every way the named payer's open invoices fit the line."""
     fits = {}
     for payer in state.payers[line.id]:
         pool = [i for i in state.by_customer[payer]
-                if i.id in state.open and _in_usual_window(line, i)]
+                if i.id in open_invoices and _in_usual_window(line, i)]
         for size in range(1, MAX_BATCH + 1):
             for invoices in combinations(pool, size):
                 why = explain_amount(line, invoices, state.fx)
@@ -303,10 +327,34 @@ def _name_options(line, state):
     return fits
 
 
-def _has_unconfirmed_email(line, state):
+def is_unnamed(line, state):
+    """The bank line shows neither a payer nor an invoice."""
+    return (is_anonymous(line.description) and not state.payers[line.id]
+            and not state.quotes_invoice(line))
+
+
+def exact_amount_options(line, state, open_invoices):
+    """Sets of one customer's invoices that equal the line to the paisa, single ones first.
+
+    Nothing but the amount links these, so fees and exchange rates get no allowance.
+    """
+    pools = [[i for i in invoices if i.id in open_invoices and i.currency == "INR"
+              and _in_usual_window(line, i)] for invoices in state.by_customer.values()]
+    for sizes in ((1,), range(2, MAX_BATCH + 1)):
+        found = {tuple(sorted(i.id for i in invoices))
+                 for pool in pools for size in sizes for invoices in combinations(pool, size)
+                 if round(sum(i.amount for i in invoices) - line.amount, 2) == 0}
+        if found:
+            return found
+    return set()
+
+
+def has_unconfirmed_email(line, state):
     """An email states this exact payment, but no earlier rule could confirm what it says."""
-    return any(advice.payers & state.payers[line.id]
-               and any(a.exact and a.equals(line.amount) for a in advice.amounts)
+    payers = state.payers[line.id]
+    return any(_utr_confirms(advice, line, state)
+               or ((advice.payers & payers if payers else advice.near(line.date))
+                   and any(a.exact and a.equals(line.amount) for a in advice.amounts))
                for advice in state.advices)
 
 
@@ -315,17 +363,20 @@ def name_rule(state):
     for line in state.lines.values():
         if not state.payers[line.id] or state.quotes_invoice(line):
             continue
-        fits = _name_options(line, state)
+        fits = name_options(line, state, state.open)
         if not fits:
             continue
         if len(fits) > 1:
             yield Held(line.id, rule, "several invoices fit")
             continue
         (ids, why), = fits.items()
-        if _has_unconfirmed_email(line, state):
+        if has_unconfirmed_email(line, state):
             yield Held(line.id, rule, "an email about this payment could not be confirmed")
         else:
             yield Match((line.id,), ids, rule, ("payer name", "only invoices that fit", why))
 
 
 RULES = (bank_reference_rule, email_rule, split_rule, name_rule)
+
+# Rules whose evidence names the invoice itself.
+PROVEN_RULES = frozenset({"invoice_number", "po_number", "email"})
