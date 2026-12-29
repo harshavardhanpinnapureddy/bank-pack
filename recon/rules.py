@@ -191,8 +191,9 @@ def _contradicted(invoice_ids, line, advice, state):
         same_payment = confirms or (
             confirms is None and line.date in other.dates
             and any(a.exact and a.equals(line.amount) for a in other.amounts))
-        named = {i.id for group in other.groups(state.references) for i in group}
-        if same_payment and (other.numbers or other.others) and named != set(invoice_ids):
+        named = _options(other.groups(state.references))
+        if (same_payment and (other.numbers or other.others)
+                and tuple(sorted(invoice_ids)) not in named):
             return True
     return False
 

@@ -43,8 +43,8 @@ NEEDS_JUDGEMENT = re.compile(
     r"|twice|ignore|cancel\w*|dispute\w*|on hold|stop payment|bounced|returned|failed|refund\w*"
     r"|credit note|instead of|by mistake|wrongly|third[- ]party)\b", re.I)
 
-# Reading scans with a language model
-SCAN_MODEL = "openai/gpt-6-luna"
-SCAN_MAX_TOKENS = 4000      # the model's own reasoning counts too; only tokens used are billed
-SCAN_WORKERS = 32
-SCAN_SECONDS = 150          # half of the README's 5-minute limit
+# --- Language model: reads scans and unusual emails, never decides a match ---------------
+LLM_MODEL = "openai/gpt-6-luna"
+LLM_MAX_TOKENS = 4000       # the model's own reasoning counts too; only tokens used are billed
+LLM_WORKERS = 32
+LLM_SECONDS = 150           # for all calls together: half of the README's 5-minute limit
