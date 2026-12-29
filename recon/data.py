@@ -42,6 +42,7 @@ class Email:
     sent: date          # None if the header is missing or unreadable
     attachment: str     # file name, or ""
     text: str           # body, without headers
+    standard: str = ""  # a vague email rewritten in our standard form by a language model
 
 
 @dataclass(frozen=True)
