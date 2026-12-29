@@ -3,10 +3,12 @@
 from recon.data import load
 from recon.decide import decide
 from recon.engine import run_rules
+from recon.scans import with_scans
 
 
 def solve(data_dir, prices, llm):
-    matches, _held, state = run_rules(load(data_dir))
+    data = with_scans(load(data_dir), data_dir, llm)
+    matches, _held, state = run_rules(data)
     matches, reviews = decide(matches, state, prices)
     return {"matches": _groups(matches), "needs_review": _groups(reviews)}
 
