@@ -69,7 +69,8 @@ def _explain_fx(line, currency, total, fx):
 def explain_stated_difference(line, invoices, stated):
     """A payment may differ from the bill if an email gives the figures and they add up.
 
-    `stated` must hold the exact amount received, plus the invoice total or the difference.
+    `stated` must hold the amount received, which may be rounded ("0.70 lakh"), plus the exact
+    invoice total or the exact difference.
     The reason does not matter: a discount, tax, a credit note, interest or rounding up.
     """
     if any(i.currency != "INR" for i in invoices):
@@ -77,7 +78,9 @@ def explain_stated_difference(line, invoices, stated):
     exact = [a for a in stated if a.exact]
     total = sum(i.amount for i in invoices)
     difference = round(line.amount - total, 2)
-    if (difference and any(a.equals(line.amount) for a in exact)
-            and any(a.equals(total) or a.equals(abs(difference)) for a in exact)):
+    # Two separate figures: half of a bill is not also its own "difference".
+    if difference and any(paid.equals(line.amount)
+                          and (other.equals(total) or other.equals(abs(difference)))
+                          for paid in stated for other in exact if other is not paid):
         return f"difference of {difference:+.2f} stated in the email"
     return None

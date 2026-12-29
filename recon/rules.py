@@ -95,6 +95,17 @@ def _options(groups):
     return options
 
 
+def _bank_and_email_agree(ids, line, state):
+    """The bank line quotes this invoice, and so does an email that states this very payment."""
+    if not state.quotes_invoice(line) or not _agrees_with_bank_quote(ids, line, state):
+        return False
+    return any(advice.is_usable and ids in _options(advice.groups(state.references))
+               and (_utr_confirms(advice, line, state)
+                    or (line.date in advice.dates
+                        and any(a.exact and a.equals(line.amount) for a in advice.amounts)))
+               for advice in state.advices)
+
+
 def _decide(rule, line, options, state, evidence, unmistakable=False):
     """Match only if exactly one option has the right amount and dates.
 
@@ -110,7 +121,8 @@ def _decide(rule, line, options, state, evidence, unmistakable=False):
         reason = "several invoices fit" if fits else "amount or date does not fit the reference"
         return Held(line.id, rule, reason)
     (ids, (invoices, why)), = fits.items()
-    if not unmistakable and not _amount_is_distinctive(line, invoices, state):
+    if not (unmistakable or _amount_is_distinctive(line, invoices, state)
+            or _bank_and_email_agree(ids, line, state)):
         return Held(line.id, rule, "same amount is billed repeatedly and the date is unclear")
     return Match((line.id,), ids, rule, (*evidence, why))
 
@@ -230,7 +242,8 @@ def email_rule(state):
                 yield Held(line.id, rule, f"{advice.email_id} fits several payments or invoices")
             continue
         (line, ids, invoices, why), = fits
-        if not confirmed and not _amount_is_distinctive(line, invoices, state):
+        if not (confirmed or _amount_is_distinctive(line, invoices, state)
+                or _bank_and_email_agree(ids, line, state)):
             yield Held(line.id, rule, "same amount is billed repeatedly and the date is unclear")
             continue
         named = bool(state.payers[line.id])
@@ -261,7 +274,10 @@ class Anchor:
 
 
 def _split_anchors(state):
-    """{invoice id: {line id: Anchor}} for lines known to pay only part of an invoice."""
+    """{invoice id: {line id: Anchor}} for lines known to pay only part of an invoice.
+
+    An email need not say "part": it names one invoice and states an exact, smaller amount.
+    """
     anchors = defaultdict(dict)
 
     def add(line, inv, anchor):
@@ -275,15 +291,15 @@ def _split_anchors(state):
             if len(owned) == 1:
                 add(line, owned[0], Anchor("bank line quotes the invoice", False))
     for advice in state.advices:
-        if not (advice.is_usable and advice.is_part and advice.amounts):
+        if not (advice.is_usable and advice.amounts):
             continue
         options = _options(advice.groups(state.references)) 
         lines = [b for b in _lines_for(advice, state)
-                 if any(a.equals(b.amount) for a in advice.amounts)]
+                 if any(a.equals(b.amount) and (a.exact or advice.is_part) for a in advice.amounts)]
         if len(options) == 1 and len(lines) == 1:
             (invoices,) = options.values()
             if len(invoices) == 1:
-                add(lines[0], invoices[0], Anchor(f"{advice.email_id} says part payment", True))
+                add(lines[0], invoices[0], Anchor(f"{advice.email_id} names the invoice for part of it", True))
     return anchors
 
 
@@ -291,6 +307,12 @@ def split_rule(state):
     rule = "split"
     for invoice_id, known in _split_anchors(state).items():
         inv = state.open[invoice_id]
+        days = [state.lines[i].date for i in known]
+        if (len(known) > 2 and (max(days) - min(days)).days <= SPLIT_DAYS
+                and round(sum(state.lines[i].amount for i in known) - inv.amount, 2) == 0):
+            yield Match(tuple(sorted(known)), (invoice_id,), rule,
+                        ("every part is named", "exact total"))
+            continue
         pairs = {}
         for first_id in known:
             first = state.lines[first_id]
