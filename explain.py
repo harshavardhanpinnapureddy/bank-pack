@@ -2,12 +2,15 @@
 
 import sys
 
-from recon.data import load
 from recon.decide import decide
+from llm import LLM
 from recon.engine import run_rules
+from recon.evidence import gather
 from run import DEFAULT_PRICES
 
-data = load(sys.argv[1] if len(sys.argv) > 1 else "data")
+data_dir = sys.argv[1] if len(sys.argv) > 1 else "data"
+# Scans and unusual emails need OPENROUTER_API_KEY; replies are shared with run.py through its cache.
+data = gather(data_dir, LLM(cache_path=".llm_cache.jsonl"))
 matches, held, state = run_rules(data)
 matches, reviews = decide(matches, state, DEFAULT_PRICES)
 done = {b for g in (*matches, *reviews) for b in g.bank_ids}

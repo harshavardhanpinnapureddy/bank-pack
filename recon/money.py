@@ -1,4 +1,4 @@
-"""Does a bank amount pay a set of invoices, allowing only known deductions?"""
+"""Does a bank amount pay a set of invoices, allowing only known or stated differences?"""
 
 import re
 from dataclasses import dataclass
@@ -66,17 +66,18 @@ def _explain_fx(line, currency, total, fx):
     return None
 
 
-def explain_deduction(line, invoices, stated):
-    """A larger shortfall is fine if an email states what was paid and what was deducted.
+def explain_stated_difference(line, invoices, stated):
+    """A payment may differ from the bill if an email gives the figures and they add up.
 
-    `stated` must hold the exact amount received, plus the invoice total or the deduction.
+    `stated` must hold the exact amount received, plus the invoice total or the difference.
+    The reason does not matter: a discount, tax, a credit note, interest or rounding up.
     """
     if any(i.currency != "INR" for i in invoices):
         return None
     exact = [a for a in stated if a.exact]
     total = sum(i.amount for i in invoices)
-    short = round(total - line.amount, 2)
-    if (short > 0 and any(a.equals(line.amount) for a in exact)
-            and any(a.equals(total) or a.equals(short) for a in exact)):
-        return f"deduction of {short:.2f} stated in the email"
+    difference = round(line.amount - total, 2)
+    if (difference and any(a.equals(line.amount) for a in exact)
+            and any(a.equals(total) or a.equals(abs(difference)) for a in exact)):
+        return f"difference of {difference:+.2f} stated in the email"
     return None

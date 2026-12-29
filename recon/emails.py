@@ -46,15 +46,16 @@ def read_advices(emails, names, references):
     for email in emails:
         payers = names.customers_in(email.text)
         if email.sent and payers:
+            text = email.standard or email.text
             advices.append(Advice(
                 email.id, email.sent, frozenset(payers),
-                tuple(references.numbers_in(email.text)),
-                tuple(references.pos_in(email.text)
-                      + references.described_in(email.text, payers)),
-                amounts_in(email.text), _dates_in(email.text, email.sent),
-                references.bank_references_in(email.text),
+                tuple(references.numbers_in(text)),
+                tuple(references.pos_in(text) + references.described_in(text, payers)),
+                amounts_in(text), _dates_in(text, email.sent),
+                references.bank_references_in(text),
                 bool(PART_PAYMENT.search(email.text)),
-                not (NOT_YET_PAID.search(email.text) or NEEDS_JUDGEMENT.search(email.text))))
+                bool(email.standard)
+                or not (NOT_YET_PAID.search(text) or NEEDS_JUDGEMENT.search(text))))
     return _correct_misnumbering(advices, references)
 
 
@@ -118,4 +119,9 @@ def _amount_fits_shift(advice, shift, references):
     if any(len(g) != 1 for g in groups):
         return False
     total = sum(g[0].amount for g in groups)
-    return any(a.equals(total, BANK_FEE_INR) for a in advice.amounts)
+    if any(a.equals(total, BANK_FEE_INR) for a in advice.amounts):
+        return True
+    # A discount, credit note or rounding: two stated figures that lead back to the total.
+    exact = [a for a in advice.amounts if a.exact]
+    return any(paid.equals(total + sign * other.value)
+               for paid in exact for other in exact if other is not paid for sign in (1, -1))

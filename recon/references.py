@@ -9,6 +9,7 @@ from .settings import NUMBER_LABEL
 
 _NUMBERS = r"\d+(?![\d/-])(?:(?:[\s,&/]|\band\b)+\d+(?![\d/-]))*"
 _SLASHED = r"\d+(?:/\d+)+(?![\d/-])"       # a list such as 0487/0499
+_MONTHS = "jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec"
 _LABELLED = re.compile(rf"{NUMBER_LABEL}({_NUMBERS}|{_SLASHED})", re.I)
 
 
@@ -120,17 +121,20 @@ class ReferenceIndex:
     def described_in(self, text, customer_ids):
         """Invoices described in words: "the July pallet hire invoice for Kolkata".
 
-        Invoice descriptions read "<service> - <place> - <Mon YYYY>"; all three must appear.
+        Invoice descriptions read "<service> - <place> - <Mon YYYY>". If the email leaves out
+        the month, every month is a possible answer and the amount and date must settle it.
         """
         text = text.lower()
-        groups = defaultdict(list)
+        groups, any_month = defaultdict(list), defaultdict(list)
         for customer_id in customer_ids:
             for inv in self._by_customer[customer_id]:
                 parts = [p.strip().lower() for p in inv.description.split(" - ")]
                 if len(parts) != 3 or not all(parts):
                     continue
                 service, place, month = parts
-                if (service in text and re.search(rf"\b{re.escape(place)}\b", text)
-                        and re.search(rf"\b{re.escape(month[:3])}[a-z]*\b", text)):
-                    groups[inv.description.lower()].append(inv)
-        return list(groups.values())
+                if service in text and re.search(rf"\b{re.escape(place)}\b", text):
+                    if re.search(rf"\b{re.escape(month[:3])}[a-z]*\b", text):
+                        groups[inv.description.lower()].append(inv)
+                    elif not re.search(rf"\b(?:{_MONTHS})[a-z]*\s+{re.escape(service)}", text):
+                        any_month[service, place].append(inv)
+        return list((groups or any_month).values())

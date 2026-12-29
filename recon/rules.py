@@ -12,7 +12,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from itertools import combinations, product
 
-from .money import explain_amount, explain_deduction
+from .money import explain_amount, explain_stated_difference
 from .names import is_anonymous
 from .references import digit_runs, same_reference
 from .settings import BANK_FEE_INR, EARLIEST_DAYS, MAX_BATCH, SPLIT_DAYS, USUAL_LATEST_DAYS
@@ -154,6 +154,13 @@ def _utr_confirms(advice, line, state):
     return None
 
 
+def _paid_by_someone_else(advice, line, state):
+    """A stranger's transfer, but the email gives its whole bank reference and exact amount."""
+    shown = state.references.bank_references_in(line.description)
+    return (any(u in shown for u in advice.utrs)
+            and any(a.exact and a.equals(line.amount) for a in advice.amounts))
+
+
 def _lines_for(advice, state):
     """Bank lines this email could be about, judged by payer, date and bank reference."""
     for line in state.lines.values():
@@ -163,6 +170,8 @@ def _lines_for(advice, state):
                   or {i.customer_id for i in state.quoted_po[line.id]})     # a PO names its owner
         same_payer = payers & advice.payers if payers else is_anonymous(line.description)
         if same_payer and _utr_confirms(advice, line, state) is not False:
+            yield line
+        elif not payers and _paid_by_someone_else(advice, line, state):
             yield line
 
 
@@ -179,7 +188,7 @@ def _explain_with_email(line, invoices, advice, state):
                   or any(a.equals(line.amount, BANK_FEE_INR) or a.equals(total)
                          for a in advice.amounts))
         return why if stated else None
-    return explain_deduction(line, invoices, advice.amounts)
+    return explain_stated_difference(line, invoices, advice.amounts)
 
 
 def _contradicted(invoice_ids, line, advice, state):
@@ -191,8 +200,9 @@ def _contradicted(invoice_ids, line, advice, state):
         same_payment = confirms or (
             confirms is None and line.date in other.dates
             and any(a.exact and a.equals(line.amount) for a in other.amounts))
-        named = {i.id for group in other.groups(state.references) for i in group}
-        if same_payment and (other.numbers or other.others) and named != set(invoice_ids):
+        named = _options(other.groups(state.references))
+        if (same_payment and (other.numbers or other.others)
+                and tuple(sorted(invoice_ids)) not in named):
             return True
     return False
 
